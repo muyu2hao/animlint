@@ -74,7 +74,8 @@ def project(cam, res, matrix, points):
             z = np.where(z > 1e-6, z, np.nan)
             u, v = cam["lens"] * x / z, cam["lens"] * y / z
     px = (u / size - cam["shift"][0]) * side + w / 2
-    py = h / 2 - (v / size - cam["shift"][1]) * side
+    # Blender scales the vertical shift of panoramic cameras by the image height, of other cameras by the fitted side
+    py = h / 2 - v / size * side + cam["shift"][1] * (h if cam["type"] == "PANO" else side)
     return np.c_[px / w, py / h]
 
 

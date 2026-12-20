@@ -19,6 +19,13 @@ class Projection(unittest.TestCase):
         self.assertTrue(np.isnan(uv[2]).all())      # behind the camera
 
 
+    def test_vertical_shift_of_panoramic_cameras(self):
+        fisheye = {**self.CAMERA, "type": "PANO", "panorama": "FISHEYE_LENS_POLYNOMIAL", "poly": [0, -0.05, 0, 0, 0], "shift": [0, 0.1]}
+        for cam, y in ((fisheye, 0.5 + 0.1), ({**self.CAMERA, "shift": [0, 0.1]}, 0.5 + 0.1 * 1920 / 1080)):
+            uv = project(cam, [1920, 1080], np.eye(4), np.array([[0, 0, -10.0]]))
+            np.testing.assert_allclose(uv[0], [0.5, y], atol=1e-6)
+
+
 class Clips(unittest.TestCase):
     def test_clip_surrounds_the_problem_and_stays_in_range(self):
         self.assertEqual(clip_frames({"kind": "pop", "start": 5, "end": 6, "frame": 5}, 1, 12), list(range(1, 13)))
