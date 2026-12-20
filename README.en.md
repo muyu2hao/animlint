@@ -76,7 +76,7 @@ Open `animlint-report/report.html`. Mark each finding "Real, fix it", "Real, lea
 
 ## How accurate is it
 
-Tried on one 30-second, 900-frame parkour animation. It found a known shin pop and ranked it first among the pops. The main list had 11 findings and the maker reviewed each one: 9 needed fixing, 1 was real but not worth fixing, 1 was a false alarm. The 16 in the collapsed section were not all reviewed again and may include real problems.
+Tried on one 30-second, 900-frame parkour animation. It found a known shin pop and ranked it first among the pops. The main list had 11 findings and the maker reviewed each one. In the latest round, 8 needed fixing, 1 was real but not worth fixing and 2 were false alarms. Over several rounds the same person changed their mind on 5 of the 11, so treat these numbers as a rough guide. The 16 in the collapsed section were not all reviewed again and may include real problems.
 
 The rules were tuned with that animation in view, and it is the only real sample, so expect different accuracy elsewhere. Reports of false alarms and misses are welcome.
 
