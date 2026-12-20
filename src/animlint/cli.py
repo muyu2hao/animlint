@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import __version__, media, report
-from .detect import LOW_CONFIDENCE, compare, detect, load
+from .detect import compare, detect, load
 
 HERE = Path(__file__).parent
 
@@ -65,6 +65,7 @@ def parse(argv):
     p.add_argument("--frames", help="range such as 1-250; default is the scene range")
     p.add_argument("--feet", default="", help="comma-separated bone names, when the automatic guess is wrong")
     p.add_argument("--max-items", type=int, default=30, help="findings that get pictures")
+    p.add_argument("--no-clips", action="store_true", help="skip the slow-motion clips: faster, smaller report")
     p.add_argument("--lang", choices=("zh", "en"), default="zh")
     p.add_argument("--blender", help="the Blender executable itself, not its folder")
     p.add_argument("--strict", action="store_true", help="exit with 2 when anything beyond low confidence is found")
@@ -104,7 +105,9 @@ def run(a):
         shown = items[:a.max_items]
         for x in shown:
             x["frames"] = media.frames_for(x, meta["first"], meta["last"])
-        frames, first, rows = sorted({f for x in shown for f in x["frames"]}), meta["start"], []
+            if not x["low"] and not a.no_clips:
+                x["clip"] = media.clip_frames(x, meta["first"], meta["last"])
+        frames, first, rows = sorted({f for x in shown for f in x["frames"] + x.get("clip", [])}), meta["start"], []
         if frames:
             if a.ref:
                 check_video(a.ref, "reference", meta, a.ref_offset)
@@ -123,10 +126,10 @@ def run(a):
                     rows.append({})
             media.make_strips(shown, meta, data, rows, a.out / "images")
     page = a.out / "report.html"
-    report.write(page, a.blend.name, items, gone, meta, a.lang, LOW_CONFIDENCE, bool(a.ref), bool(a.ref or a.render))
+    report.write(page, a.blend.name, items, gone, meta, a.lang, bool(a.ref), bool(a.ref or a.render))
     (a.out / "findings.json").write_text(json.dumps({"version": __version__, "file": a.blend.name, "findings": items, "gone": gone},
                                                     ensure_ascii=False, indent=1), encoding="utf-8")
-    sure = [x for x in items if x["kind"] not in LOW_CONFIDENCE]
+    sure = [x for x in items if not x["low"]]
     print(f"{len(sure)} findings, {len(items) - len(sure)} low confidence" + (f", {len(gone)} gone since the baseline" if a.baseline else ""))
     print(page)
     return 2 if a.strict and sure else 0

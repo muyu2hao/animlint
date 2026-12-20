@@ -17,6 +17,8 @@ Checks character animation in Blender for joint pops, sliding feet and feet insi
 | Foot inside an object | The sole sinks into the ground, a crate, a parked car or another static object |
 | Twist along the bone, foot skims the ground | Low confidence, collapsed by default |
 
+Problems that stay hidden from the camera are collapsed as well.
+
 - Reads the `.blend` directly and measures the deformed mesh. Your file is never modified.
 - Contact is tested against the real floors, steps and benches in the scene, not an assumed flat floor.
 - Can compare with an earlier version: new findings are marked, resolved ones are listed.
@@ -58,7 +60,9 @@ Next to the reference footage:
 animlint scene.blend --ref reference.mp4 --render animation.mp4 --lang en
 ```
 
-Open `animlint-report/report.html`. Mark each finding "Real, fix it", "Real, leave it" or "False alarm", then copy your answers.
+Open `animlint-report/report.html`. Every finding in the main list has a slow-motion clip that you can pause and drag frame by frame.
+
+Mark each finding "Real, fix it", "Real, leave it" or "False alarm", then copy your answers. They are kept in your browser: when you fix the animation and create the report again, unchanged findings keep their answers, and those marked "leave it" or "false alarm" are put away. In another browser, use "Paste earlier answers".
 
 | Option | Purpose |
 |---|---|
@@ -69,6 +73,7 @@ Open `animlint-report/report.html`. Mark each finding "Real, fix it", "Real, lea
 | `--frames 1-250` | Check only this range |
 | `--feet Foot_L,Foot_R` | Name the feet when the guess is wrong; use bones that move the mesh, not controllers |
 | `--out FOLDER` | Where the report goes; `animlint-report` by default, overwritten on each run |
+| `--no-clips` | No slow-motion clips: a smaller report, created faster |
 | `--max-items 30` | How many findings get pictures; the rest are only in `findings.json` |
 | `--lang en` | Report language; Chinese (`zh`) by default |
 | `--blender "D:\Blender\blender.exe"` | The Blender program itself, not its folder, when it is not found |
@@ -76,7 +81,7 @@ Open `animlint-report/report.html`. Mark each finding "Real, fix it", "Real, lea
 
 ## How accurate is it
 
-Tried on one 30-second, 900-frame parkour animation. It found a known shin pop and ranked it first among the pops. The main list had 11 findings and the maker reviewed each one. In the latest round, 8 needed fixing, 1 was real but not worth fixing and 2 were false alarms. Over several rounds the same person changed their mind on 5 of the 11, so treat these numbers as a rough guide. The 16 in the collapsed section were not all reviewed again and may include real problems.
+Version 0.1.0 was tried on one 30-second, 900-frame parkour animation. It found a known shin pop and ranked it first among the pops. The main list had 11 findings and the maker reviewed each one. In the latest round, 8 needed fixing, 1 was real but not worth fixing and 2 were false alarms. Over several rounds the same person changed their mind on 5 of the 11, so treat these numbers as a rough guide. The 16 in the collapsed section were not all reviewed again and may include real problems.
 
 The rules were tuned with that animation in view, and it is the only real sample, so expect different accuracy elsewhere. Reports of false alarms and misses are welcome.
 

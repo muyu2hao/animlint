@@ -217,7 +217,11 @@ def main():
         for b in names:
             for ob, vi, _ in bones[b]:
                 groups.setdefault(b, {}).setdefault(ob, []).append(vi)
-        plans.append((rig, names, feet, soles, groups, height * 0.085))
+        looks = {}
+        for b in names:                 # the extreme vertices along each rest axis
+            co = [(v[0], v[1], v[0].data.vertices[v[1]].co) for v in bones[b]]
+            looks[b] = list(dict.fromkeys((f(co, key=lambda q: q[2][axis])[:2]) for axis in range(3) for f in (min, max)))
+        plans.append((rig, names, feet, soles, groups, looks, height * 0.085))
 
     for i, frame in enumerate(range(first, last + 1)):
         scene.frame_set(frame)
@@ -238,15 +242,17 @@ def main():
                 meta["cameras"].append(params)
             data["lens"][i] = meta["cameras"].index(params)
             eye = cam.matrix_world.translation
-        for r, (rig, names, feet, soles, groups, reach) in enumerate(plans):
+        for r, (rig, names, feet, soles, groups, looks, reach) in enumerate(plans):
             for j, b in enumerate(names):
                 data[f"rot{r}"][i, j] = (rig.matrix_world @ rig.pose.bones[b].matrix).to_quaternion()
                 data[f"on{r}"][i, j] = any(not o.hide_render for o in groups[b])
                 c = np.concatenate([world[o][v] for o, v in groups[b].items()]).mean(0)
                 data[f"pos{r}"][i, j] = c
                 if cam and bvh:
-                    ray = Vector(c.tolist()) - eye
-                    data[f"seen{r}"][i, j] = bvh.ray_cast(eye, ray.normalized(), ray.length)[0] is None
+                    # visible when any of a few spread-out points is; a foot sunk into the floor still shows its top
+                    spots = [c] + [world[o][v] for o, v in looks[b]]
+                    data[f"seen{r}"][i, j] = any(
+                        bvh.ray_cast(eye, (ray := Vector(p.tolist()) - eye).normalized(), ray.length * 0.999)[0] is None for p in spots)
             for k, b in enumerate(feet):
                 for n, (ob, vi, _) in enumerate(soles[b]):
                     p = Vector(world[ob][vi].tolist())

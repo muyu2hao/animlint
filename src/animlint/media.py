@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 TILE = 250
+CLIP, CLIP_MAX, CLIP_COLUMNS = 260, 45, 6      # clip tile size, longest clip, cells per row
 
 
 def probe(video):
@@ -20,15 +21,20 @@ def probe(video):
 
 
 def grab(video, numbers, folder, batch=40):
-    """Decode the given 0-based frames. Returns {number: path}. ffmpeg rejects very long select expressions, hence the batches."""
+    """Decode the given 0-based frames. Returns {number: path}. ffmpeg rejects very long select expressions, hence ranges and batches."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     numbers = sorted({n for n in numbers if n >= 0})
+    ranges, errors = [], []
+    for n in numbers:
+        if ranges and n == ranges[-1][1] + 1:
+            ranges[-1][1] = n
+        else:
+            ranges.append([n, n])
 
-    errors = []
-
-    def one(part):
-        pick = "+".join(f"eq(n\\,{n})" for n in part)
+    def one(chunk):
+        part = [n for a, b in chunk for n in range(a, b + 1)]
+        pick = "+".join(f"between(n\\,{a}\\,{b})" for a, b in chunk)
         done = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-vf", f"select='{pick}',scale=out_range=full", "-fps_mode", "passthrough",
                                "-frames:v", str(len(part)), "-q:v", "3", str(folder / f"{part[0]}_%03d.jpg")],
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -36,7 +42,7 @@ def grab(video, numbers, folder, batch=40):
         return {n: p for i, n in enumerate(part) if (p := folder / f"{part[0]}_{i + 1:03d}.jpg").exists()}
     found = {}
     with ThreadPoolExecutor(3) as pool:
-        for part in pool.map(one, [numbers[i:i + batch] for i in range(0, len(numbers), batch)]):
+        for part in pool.map(one, [ranges[i:i + batch] for i in range(0, len(ranges), batch)]):
             found.update(part)
     if numbers and not found:           # frames past the end are fine, an unreadable video is not
         raise RuntimeError(f"ffmpeg could not read any frame of {video}: {errors[0].strip()[:500]}")
@@ -88,6 +94,19 @@ FONT = ImageFont.load_default(17)
 HEAD = 26
 
 
+def cut(path, crop, size):
+    """One square tile: the crop, or the whole frame when there is none."""
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        if crop:
+            x, y, s = (v * im.height for v in crop)
+            return im.crop((int(x), int(y), int(x + s), int(y + s))).resize((size, size))
+        im.thumbnail((size, size))
+        tile = Image.new("RGB", (size, size), "#e3e8ec")
+        tile.paste(im, ((size - im.width) // 2, (size - im.height) // 2))
+        return tile
+
+
 def strip(rows, frames, crops, marks, focus):
     """rows: [{frame: path}], top to bottom. The last row carries the marker."""
     sheet = Image.new("RGB", (len(frames) * (TILE + 4) - 4, HEAD + len(rows) * (TILE + 4) - 4), "white")
@@ -102,15 +121,7 @@ def strip(rows, frames, crops, marks, focus):
             if f not in images:
                 draw.rectangle((*at, at[0] + TILE, at[1] + TILE), fill="#e3e8ec")
                 continue
-            with Image.open(images[f]) as im:
-                im = im.convert("RGB")
-                if crops[f]:
-                    x, y, s = (v * im.height for v in crops[f])
-                    tile = im.crop((int(x), int(y), int(x + s), int(y + s))).resize((TILE, TILE))
-                else:
-                    im.thumbnail((TILE, TILE))
-                    tile = Image.new("RGB", (TILE, TILE), "#e3e8ec")
-                    tile.paste(im, ((TILE - im.width) // 2, (TILE - im.height) // 2))
+            tile = cut(images[f], crops[f], TILE)
             if r == len(rows) - 1 and crops[f] and marks[f] is not None and np.isfinite(marks[f]).all():
                 x, y, s = crops[f]
                 u, v = (marks[f] - [x, y]) * TILE / s
@@ -129,18 +140,57 @@ def frames_for(item, first, last):
     return sorted({min(max(int(f), first), last) for f in picks})
 
 
+def clip_frames(item, first, last):
+    """Every frame around the problem, for the slow-motion clip."""
+    if item["kind"] in ("pop", "twist"):
+        a, b = item["start"] - 10, item["end"] + 10
+    else:
+        a, b = item["start"] - 4, item["end"] + 4
+    if b - a >= CLIP_MAX:
+        a = max(a, min(item["frame"] - CLIP_MAX // 2, b - CLIP_MAX + 1))
+        b = a + CLIP_MAX - 1
+    return list(range(max(a, first), min(b, last) + 1))
+
+
+def clip_sheet(rows, frames, crop):
+    """All clip frames in one image, left to right and top to bottom. Each cell holds reference | animation."""
+    wide = len(rows) * CLIP
+    sheet = Image.new("RGB", (wide * CLIP_COLUMNS, CLIP * -(-len(frames) // CLIP_COLUMNS)), "#e3e8ec")
+    for n, f in enumerate(frames):
+        for r, images in enumerate(rows):
+            if f in images:
+                sheet.paste(cut(images[f], crop, CLIP), (n % CLIP_COLUMNS * wide + r * CLIP, n // CLIP_COLUMNS * CLIP))
+    return sheet
+
+
 def make_strips(items, meta, data, rows, folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     aspect = meta["res"][0] / meta["res"][1]
-    for item in items:
+
+    def place(item, f):
         r = next(i for i, g in enumerate(meta["rigs"]) if g["name"] == item["rig"])
-        j, crops, marks = meta["rigs"][r]["bones"].index(item["bone"]), {}, {}
+        i = f - meta["first"]
+        k = data["lens"][i]
+        uv = project(meta["cameras"][k], meta["res"], data["camera"][i], data[f"pos{r}"][i]) if k >= 0 else None
+        return uv, meta["rigs"][r]["bones"].index(item["bone"])
+
+    def make(item):
+        crops, marks = {}, {}
         for f in item["frames"]:
-            i = f - meta["first"]
-            k = data["lens"][i]
-            uv = project(meta["cameras"][k], meta["res"], data["camera"][i], data[f"pos{r}"][i]) if k >= 0 else None
+            uv, j = place(item, f)
             crops[f] = window(uv, aspect)
             marks[f] = uv[j] * [aspect, 1] if uv is not None else None
         item["image"] = f"{folder.name}/{item['id']:03d}.jpg"
         strip(rows, item["frames"], crops, marks, item["frame"]).save(folder / f"{item['id']:03d}.jpg", quality=85)
+        if item.get("clip"):            # one fixed crop, so that only the character and the camera move
+            boxes = [uv for uv, _ in (place(item, f) for f in item["clip"]) if uv is not None]
+            crop = None
+            if boxes:
+                spots = np.concatenate(boxes) * [aspect, 1]
+                if np.nanmax(np.nanmax(spots, 0) - np.nanmin(spots, 0)) <= min(1, aspect):      # else a cut or a long way: whole frame
+                    crop = window(np.concatenate(boxes), aspect)
+            item["sheet"] = f"{folder.name}/{item['id']:03d}-clip.jpg"
+            clip_sheet(rows, item["clip"], crop).save(folder / f"{item['id']:03d}-clip.jpg", quality=78)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(make, items))

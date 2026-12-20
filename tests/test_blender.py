@@ -87,6 +87,12 @@ class Walk(unittest.TestCase):
                 luma = im.convert("L").getpixel((c * (TILE + 4) + 60, HEAD + 60))
                 self.assertAlmostEqual(luma, (20 + f - 1 - 16) * 255 / 219, delta=2.5, msg=f"frame {f}")
 
+    def test_clips_only_for_the_main_list(self):
+        for x in self.broken:
+            self.assertEqual("sheet" in x, not x["low"])
+            if "sheet" in x:
+                self.assertTrue(x["start"] in x["clip"] and x["end"] in x["clip"])
+
     def test_camera_switch_is_followed(self):
         with np.load(self.dir / "b" / "samples.npz") as z:
             lens, cams = z["lens"], json.loads(str(z["meta"]))["cameras"]

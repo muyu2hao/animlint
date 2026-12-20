@@ -127,9 +127,13 @@ def detect(meta, data):
             if not on[a:b, j].all():        # the character is switched off here; nobody sees the jump
                 continue
             shown.append(x)
-            x["hidden"] = not data[f"seen{r}"][x["start"] - meta["first"]:x["end"] - meta["first"] + 1, j].any()
+            # collapsed in the report: weak evidence, or a spot the camera never sees
+            parts = [rig["bones"].index(b) for b in x["bones"]]
+            x["hidden"] = not data[f"seen{r}"][a:b][:, parts].any()
         found += shown
-    found.sort(key=lambda x: (x["kind"] in LOW_CONFIDENCE, -x["score"]))
+    for x in found:
+        x["low"] = x["kind"] in LOW_CONFIDENCE or x["hidden"]
+    found.sort(key=lambda x: (x["low"], -x["score"]))
     for n, x in enumerate(found, 1):
         x["id"] = n
     return [{k: (v.item() if isinstance(v, np.generic) else v) for k, v in x.items()} for x in found]
