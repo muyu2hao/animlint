@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "animlint"
-version = "0.2.0"
-description = "Find joint pops, sliding feet and clipping in Blender character animation, next to the reference footage."
+version = "0.3.0"
+description = "Find joint pops, sliding feet, clipping and wrung limbs in Blender character animation, next to the reference footage."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

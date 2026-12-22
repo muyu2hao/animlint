@@ -16,6 +16,8 @@ FOOT = re.compile(r"foot|toe|ankle", re.I)
 DOWN = Vector((0, 0, -1))
 UP = Vector((0, 0, 1))
 OUT = [Vector(d) for d in ((0, 0, 1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))]
+AROUND = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if x or y or z], float)
+RING = 24           # vertices kept at each end of a limb
 
 
 def is_animated(ob):
@@ -28,7 +30,7 @@ def is_animated(ob):
 
 
 def collect_rigs(scene, rendered):
-    """[(rig, {bone: [(object, vertex index, rest height)]})], plus all character meshes."""
+    """[(rig, {bone: [(object, vertex index, rest height, rest position)]})], plus all character meshes."""
     rigs, character = [], set()
     for rig in [o for o in scene.objects if o.type == "ARMATURE"]:
         up = rig.matrix_world.to_3x3()
@@ -48,7 +50,7 @@ def collect_rigs(scene, rendered):
             if rigid and not skinned:
                 bone = rig.data.bones[ob.parent_bone]
                 rest = bone.matrix_local @ rig.pose.bones[bone.name].matrix.inverted() @ rig.matrix_world.inverted() @ ob.matrix_world
-                bones.setdefault(bone.name, []).extend((ob, v.index, (up @ (rest @ v.co)).z) for v in ob.data.vertices)
+                bones.setdefault(bone.name, []).extend((ob, v.index, (p := up @ (rest @ v.co)).z, p) for v in ob.data.vertices)
                 continue
             rel = rig.matrix_world.inverted() @ ob.matrix_world
             names = {g.index: g.name for g in ob.vertex_groups}
@@ -56,7 +58,7 @@ def collect_rigs(scene, rendered):
                 groups = [g for g in v.groups if g.weight > 0 and names.get(g.group) in rig.data.bones]
                 if groups:
                     bone = names[max(groups, key=lambda g: g.weight).group]
-                    bones.setdefault(bone, []).append((ob, v.index, (up @ (rel @ v.co)).z))
+                    bones.setdefault(bone, []).append((ob, v.index, (p := up @ (rel @ v.co)).z, p))
         if bones:
             rigs.append((rig, bones))
     return rigs, character
@@ -150,6 +152,42 @@ def probe(bvh, owner, point, reach):
     return clear, 0.0, -1
 
 
+def corners(points):
+    """Indices of the outermost points in 26 directions: a coarse convex hull."""
+    centred = points - points.mean(0)
+    return (centred @ (AROUND / np.linalg.norm(AROUND, axis=1, keepdims=True)).T).argmax(0)
+
+
+def rings(points, head, axis):
+    """Indices of the points at both ends of a limb, or None when the part is not elongated along its bone."""
+    along = (points - head) @ axis
+    wide = np.linalg.norm(points - head - along[:, None] * axis, axis=1)
+    low, high = along.min(), along.max()
+    if high - low < 1.5 * np.percentile(wide, 90):
+        return None
+    ends = [np.flatnonzero((along < low + 0.2 * (high - low)) & (wide > 0.3 * wide.max())),
+            np.flatnonzero((along > high - 0.2 * (high - low)) & (wide > 0.3 * wide.max()))]
+    if min(map(len, ends)) < 3:
+        return None
+    return [e[np.linspace(0, len(e) - 1, min(RING, len(e))).astype(int)] for e in ends]
+
+
+def wring(a, b, rest_a, rest_b):
+    """Degrees by which one end of a limb is turned against the other, about its own length."""
+    old, new = rest_b.mean(0) - rest_a.mean(0), b.mean(0) - a.mean(0)
+    if min(np.linalg.norm(old), np.linalg.norm(new)) < 1e-9:
+        return 0.0
+    old, new = old / np.linalg.norm(old), new / np.linalg.norm(new)
+    carry = np.array(Vector(old).rotation_difference(Vector(new)).to_matrix())
+
+    def angle(now, rest):
+        u, v = (rest - rest.mean(0)) @ carry.T, now - now.mean(0)
+        u, v = u - np.outer(u @ new, new), v - np.outer(v @ new, new)
+        return np.arctan2((np.cross(u, v) @ new).sum(), (u * v).sum())
+    turn = angle(b, rest_b) - angle(a, rest_a)
+    return float(np.degrees((turn + np.pi) % (2 * np.pi) - np.pi))
+
+
 def main():
     out, opts = sys.argv[sys.argv.index("--") + 1:][:2]
     opts = json.loads(opts)
@@ -215,13 +253,29 @@ def main():
             data[f"solid{r}_{i}"] = np.full((count, n), -1, int)
         groups = {}
         for b in names:
-            for ob, vi, _ in bones[b]:
+            for ob, vi, *_ in bones[b]:
                 groups.setdefault(b, {}).setdefault(ob, []).append(vi)
         looks = {}
         for b in names:                 # the extreme vertices along each rest axis
             co = [(v[0], v[1], v[0].data.vertices[v[1]].co) for v in bones[b]]
             looks[b] = list(dict.fromkeys((f(co, key=lambda q: q[2][axis])[:2]) for axis in range(3) for f in (min, max)))
-        plans.append((rig, names, feet, soles, groups, looks, height * 0.085))
+        # Body parts for the self-intersection and wringing checks. Fingers and other small bits are left out.
+        turn, hulls, limbs = rig.matrix_world.to_3x3(), {}, {}
+        for b in names:
+            rest = np.array([v[3] for v in bones[b]])
+            if np.linalg.norm(np.ptp(rest, axis=0)) < 0.1 * height:
+                continue
+            hulls[b] = [bones[b][k] for k in corners(rest)]
+            bone = rig.data.bones[b]
+            ends = rings(rest, np.array(turn @ bone.head_local), np.array((turn @ (bone.tail_local - bone.head_local)).normalized()))
+            if ends:
+                limbs[b] = [([bones[b][k] for k in e], rest[e]) for e in ends]
+        meta["rigs"][-1].update(parts=list(hulls), limbs=list(limbs))
+        data[f"hull{r}"] = np.zeros((count, len(hulls), len(AROUND), 3), np.float32)
+        data[f"hullrest{r}"] = np.array([[v[3] for v in vs] for vs in hulls.values()], np.float32).reshape(-1, len(AROUND), 3)
+        data[f"joint{r}"] = np.array([turn @ rig.data.bones[b].head_local for b in hulls], np.float32).reshape(-1, 3)
+        data[f"wring{r}"] = np.zeros((count, len(limbs)), np.float32)
+        plans.append((rig, names, feet, soles, groups, looks, hulls, limbs, height * 0.085))
 
     for i, frame in enumerate(range(first, last + 1)):
         scene.frame_set(frame)
@@ -242,7 +296,12 @@ def main():
                 meta["cameras"].append(params)
             data["lens"][i] = meta["cameras"].index(params)
             eye = cam.matrix_world.translation
-        for r, (rig, names, feet, soles, groups, looks, reach) in enumerate(plans):
+        for r, (rig, names, feet, soles, groups, looks, hulls, limbs, reach) in enumerate(plans):
+            for j, vs in enumerate(hulls.values()):
+                data[f"hull{r}"][i, j] = [world[v[0]][v[1]] for v in vs]
+            for j, ends in enumerate(limbs.values()):
+                now = [np.array([world[v[0]][v[1]] for v in vs], float) for vs, _ in ends]
+                data[f"wring{r}"][i, j] = wring(*now, *(rest for _, rest in ends))
             for j, b in enumerate(names):
                 data[f"rot{r}"][i, j] = (rig.matrix_world @ rig.pose.bones[b].matrix).to_quaternion()
                 data[f"on{r}"][i, j] = any(not o.hide_render for o in groups[b])
@@ -254,7 +313,7 @@ def main():
                     data[f"seen{r}"][i, j] = any(
                         bvh.ray_cast(eye, (ray := Vector(p.tolist()) - eye).normalized(), ray.length * 0.999)[0] is None for p in spots)
             for k, b in enumerate(feet):
-                for n, (ob, vi, _) in enumerate(soles[b]):
+                for n, (ob, vi, *_) in enumerate(soles[b]):
                     p = Vector(world[ob][vi].tolist())
                     data[f"sole{r}_{k}"][i, n] = p
                     if bvh:

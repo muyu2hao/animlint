@@ -55,7 +55,7 @@ def check_video(path, label, meta, offset=0):
 
 
 def parse(argv):
-    p = argparse.ArgumentParser(prog="animlint", description="Find joint pops, sliding feet and clipping in a Blender character animation.")
+    p = argparse.ArgumentParser(prog="animlint", description="Find joint pops, sliding feet, clipping and wrung limbs in a Blender character animation.")
     p.add_argument("blend", type=Path, help=".blend file (never modified)")
     p.add_argument("--ref", type=Path, help="reference video; its first frame matches the start frame of the scene")
     p.add_argument("--ref-offset", type=int, default=0, help="reference frames to skip before the scene start")

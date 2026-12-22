@@ -8,6 +8,10 @@ CONTACT = 0.03     # metres above the surface that still count as touching, for 
 SLIDE = 0.05       # metres a planted foot may drift
 CLIP = 0.02        # metres a foot may sink into a solid
 MIN_RUN = 4        # frames a contact must last
+SETTLED = 0.012    # metres above its lowest point where a landing or leaving foot stops counting as planted
+CROSS = 0.05       # metres two body parts may sink into each other
+WRING = 70.0       # degrees between the two ends of one limb; the middle is then down to 82 % of its width
+WORSE = 1.25       # growth of a known problem that is worth telling
 LOW_CONFIDENCE = ("twist", "drag")
 
 
@@ -105,6 +109,12 @@ def find_feet(rig, r, data, meta):
             for a, b in _runs(mask, MIN_RUN):
                 if b + 1 < len(touching) and touching[b + 1]:     # the mask describes the step that starts at a frame
                     b += 1
+                if kind == "slide":     # the last bit of a landing and the first of a take-off are not a slide
+                    lowest = height[np.arange(a, b + 1), low[a:b + 1]]
+                    down = np.flatnonzero(lowest <= lowest.min() + SETTLED * scale)
+                    a, b = a + down[0], a + down[-1]
+                    if b - a < MIN_RUN - 1:
+                        continue
                 points = np.concatenate([sole[a:b + 1, :, :2], sole[a:b + 1, :, :2].mean(1, keepdims=True)], 1)
                 rolled = _extent(np.vstack([[0, 0], np.cumsum(step[a:b], 0)]))
                 drift = min([rolled] + [_extent(points[:, i]) for i in range(points.shape[1])])   # one still point is enough
@@ -115,11 +125,102 @@ def find_feet(rig, r, data, meta):
     return found
 
 
+def _axes(points):
+    """The box axes of a body part at rest: its length, and the tightest rectangle around it."""
+    p = points - points.mean(0)
+    long = np.linalg.svd(p, full_matrices=False)[2][0]
+    side = np.cross(long, np.eye(3)[np.abs(long).argmin()])
+    side /= np.linalg.norm(side)
+    best = min(np.radians(np.arange(0, 90, 3)), key=lambda t: np.prod(np.ptp(p @ np.c_[_spin(side, long, t), _spin(side, long, t + np.pi / 2)], axis=0)))
+    return np.array([long, _spin(side, long, best), _spin(side, long, best + np.pi / 2)])
+
+
+def _spin(v, about, t):
+    return v * np.cos(t) + np.cross(about, v) * np.sin(t)
+
+
+def _follow(rest, now):
+    """Rotation that carries the rest points to each frame, as (frames, 3, 3)."""
+    p, q = rest - rest.mean(0), now - now.mean(1, keepdims=True)
+    u, _, vt = np.linalg.svd(np.einsum("ki,fkj->fij", p, q))
+    sign = np.sign(np.linalg.det(u @ vt))
+    u[:, :, 2] *= sign[:, None]
+    return np.swapaxes(u @ vt, 1, 2)
+
+
+def _depth(a, b, axes_a, axes_b):
+    """How far two convex parts sink into each other on each frame (separating axes). Negative when apart."""
+    edges = np.cross(axes_a[:, :, None], axes_b[:, None]).reshape(len(a), 9, 3)
+    size = np.linalg.norm(edges, axis=2, keepdims=True)
+    axes = np.concatenate([axes_a, axes_b, edges / np.maximum(size, 1e-9)], 1)
+    pa, pb = np.einsum("fki,fni->fnk", a, axes), np.einsum("fki,fni->fnk", b, axes)
+    both = np.minimum(pa.max(2) - pb.min(2), pb.max(2) - pa.min(2))
+    both[:, 6:][size[..., 0] < 0.05] = np.inf         # parallel edges give no axis
+    return both.min(1)
+
+
+def _holds(points, axes, joint, margin):
+    """Whether a joint sits in a body part, so that the limb starting there hangs on it."""
+    p, q = points @ axes.T, axes @ joint
+    return bool(((q > p.min(0) - margin) & (q < p.max(0) + margin)).all())
+
+
+def find_crossings(rig, r, data, meta):
+    """Body parts that pass through each other. Parts that hang together, or already overlap in the rest pose, are skipped."""
+    if f"hull{r}" not in data:          # samples of an older version
+        return []
+    found, scale = [], rig["height"] / 1.75
+    names, hull, rest = rig["parts"], data[f"hull{r}"].astype(float), data[f"hullrest{r}"].astype(float)
+    parent = dict(zip(rig["bones"], rig["parents"]))
+    still, joint = [_axes(p) for p in rest], data[f"joint{r}"].astype(float)
+    axes = [np.einsum("fij,kj->fki", _follow(rest[k], hull[:, k]), still[k]) for k in range(len(names))]
+    centre = hull.mean(2)
+    radius = np.linalg.norm(hull - centre[:, :, None], axis=3).max(2)
+    for i, a in enumerate(names):
+        for j in range(i + 1, len(names)):
+            b = names[j]
+            joined = parent[a] == b or parent[b] == a or _holds(rest[i], still[i], joint[j], 0.03 * scale) or _holds(rest[j], still[j], joint[i], 0.03 * scale)
+            if joined or _depth(rest[None, i], rest[None, j], still[i][None], still[j][None])[0] > 0.01 * scale:
+                continue
+            near = np.flatnonzero(np.linalg.norm(centre[:, i] - centre[:, j], axis=1) < radius[:, i] + radius[:, j])
+            if not len(near):
+                continue
+            deep = np.zeros(len(hull))
+            deep[near] = _depth(hull[near, i], hull[near, j], axes[i][near], axes[j][near])
+            groups = []
+            for s, e in _runs(deep > CROSS * scale, 1):
+                if groups and s - groups[-1][1] <= 5:
+                    groups[-1][1] = e
+                else:
+                    groups.append([s, e])
+            for s, e in groups:
+                if e - s < 2:
+                    continue
+                f = s + int(deep[s:e + 1].argmax())
+                found.append({"kind": "cross", "rig": rig["name"], "bone": a, "other": b, "bones": [a, b], "frame": f + meta["first"],
+                              "start": s + meta["first"], "end": e + meta["first"], "value": round(float(deep[f]) * 100 * meta["unit"], 1),
+                              "unit": "cm", "score": float(deep[f]) / (CROSS * scale),
+                              "always": bool(e - s + 1 >= 0.95 * len(hull))})      # a resting pose, not a slip of the animation
+    return found
+
+
+def find_wrung(rig, r, data, meta):
+    """Limbs whose two ends are turned against each other like a wrung towel."""
+    found = []
+    for j, bone in enumerate(rig.get("limbs", [])):
+        turn = np.abs(data[f"wring{r}"][:, j])
+        for a, b in _runs(turn > WRING, 2):
+            f = a + int(turn[a:b + 1].argmax())
+            found.append({"kind": "wring", "rig": rig["name"], "bone": bone, "bones": [bone], "frame": f + meta["first"], "start": a + meta["first"],
+                          "end": b + meta["first"], "value": round(float(turn[f]), 1), "unit": "deg", "score": float(turn[f]) / WRING})
+    return found
+
+
 def detect(meta, data):
     found = []
     for r, rig in enumerate(meta["rigs"]):
         on = data[f"on{r}"]
-        items = find_pops(rig, data[f"rot{r}"], meta["first"]) + find_feet(rig, r, data, meta)
+        items = find_pops(rig, data[f"rot{r}"], meta["first"]) + find_feet(rig, r, data, meta) + find_crossings(rig, r, data, meta) + find_wrung(rig, r, data, meta)
         shown = []
         for x in items:
             j = rig["bones"].index(x["bone"])
@@ -132,7 +233,7 @@ def detect(meta, data):
             x["hidden"] = not data[f"seen{r}"][a:b][:, parts].any()
         found += shown
     for x in found:
-        x["low"] = x["kind"] in LOW_CONFIDENCE or x["hidden"]
+        x["low"] = x["kind"] in LOW_CONFIDENCE or x["hidden"] or x.get("always", False)
     found.sort(key=lambda x: (x["low"], -x["score"]))
     for n, x in enumerate(found, 1):
         x["id"] = n
@@ -140,12 +241,15 @@ def detect(meta, data):
 
 
 def compare(new, old, slack=3):
-    """Marks each finding as new or already there; returns the old findings that are gone."""
+    """Marks each finding as new, already there or worse than before; returns the old findings that are gone."""
     family = {"twist": "pop", "drag": "slide"}
 
     def same(a, b):
         return (family.get(a["kind"], a["kind"]) == family.get(b["kind"], b["kind"]) and a["rig"] == b["rig"]
-                and set(a["bones"]) & set(b["bones"]) and a["start"] <= b["end"] + slack and b["start"] <= a["end"] + slack)
+                and (set(a["bones"]) == set(b["bones"]) if a["kind"] == "cross" else set(a["bones"]) & set(b["bones"])) and a["start"] <= b["end"] + slack and b["start"] <= a["end"] + slack)
     for x in new:
-        x["status"] = "same" if any(same(x, y) for y in old) else "new"
+        before = [y for y in old if same(x, y)]
+        x["status"] = "same" if before else "new"
+        if before and all(x["score"] > WORSE * y["score"] for y in before):
+            x["status"], x["before"] = "worse", max(before, key=lambda y: y["score"])["value"]
     return [y for y in old if not any(same(x, y) for x in new)]

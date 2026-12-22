@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from animlint.detect import compare, detect, find_pops
+from animlint.detect import compare, detect, find_crossings, find_feet, find_pops, find_wrung
 
 RIG = {"name": "r", "bones": ["a"], "parents": [None], "feet": [], "height": 1.75}
 
@@ -75,15 +75,84 @@ class Feet(unittest.TestCase):
         self.assertEqual(self.run_clip(5, on=False), [])
 
 
+CUBE = np.array([(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)] * 4, float)[:26]
+
+
+class Bodies(unittest.TestCase):
+    """Two bars of 10 x 10 x 40 cm, 30 cm apart at rest. The second one moves."""
+    def cross(self, move, parents=(None, None), angle=0.0, joint=(0.3, 0, 0.2)):
+        rest = np.stack([CUBE * (0.05, 0.05, 0.2), CUBE * (0.05, 0.05, 0.2) + (0.3, 0, 0)])
+        c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+        hull = np.stack([np.stack([rest[0], (rest[1] - (0.3, 0, 0)) @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) + (x, 0, 0)]) for x in move])
+        rig = {"name": "r", "bones": ["a", "b"], "parents": list(parents), "parts": ["a", "b"], "height": 1.75}
+        return find_crossings(rig, 0, {"hull0": hull, "hullrest0": rest, "joint0": np.array([(0, 0, 0.2), joint])}, {"first": 1, "unit": 1.0})
+
+    def test_depth_and_range(self):
+        hit, = self.cross([0.3] * 5 + [0.04, 0.03, 0.03, 0.04] + [0.3] * 5)
+        self.assertEqual((hit["value"], hit["start"], hit["end"], hit["other"]), (7.0, 6, 9, "b"))
+
+    def test_touching_is_fine(self):
+        self.assertEqual(self.cross([0.1] * 10), [])
+        self.assertEqual(self.cross([0.06] * 10), [])
+
+    def test_rotated_bars_that_only_look_close(self):
+        self.assertEqual(self.cross([0.13] * 10, angle=45), [])            # bounding boxes overlap, the bars do not
+
+    def test_connected_parts_are_skipped(self):
+        self.assertEqual(self.cross([0.03] * 10, parents=(None, "a")), [])
+        self.assertEqual(self.cross([0.03] * 10, joint=(0.06, 0, 0.2)), [])        # starts at the other part, whatever the hierarchy says
+
+    def test_a_pose_held_all_along_is_marked(self):
+        self.assertEqual([self.cross(m)[0]["always"] for m in ([0.03] * 20, [0.03] * 10 + [0.3] * 10)], [True, False])
+
+    def test_old_samples_still_load(self):
+        rig = {"name": "r", "bones": ["a"], "parents": [None], "height": 1.75}
+        self.assertEqual(find_crossings(rig, 0, {}, {"first": 1, "unit": 1.0}) + find_wrung(rig, 0, {}, {"first": 1, "unit": 1.0}), [])
+
+    def test_wrung(self):
+        hit, = find_wrung({"name": "r", "limbs": ["a"]}, 0, {"wring0": np.array([0, 60, 80, -90, 60, 0.0])[:, None]}, {"first": 1})
+        self.assertEqual((hit["start"], hit["end"], hit["frame"], hit["value"]), (3, 4, 4, 90.0))
+
+
+class Landing(unittest.TestCase):
+    def slides(self, x, height):
+        """A one-point foot. The body passes fast, so only the ground contact decides."""
+        n = len(x)
+        rig = {"name": "r", "bones": ["a"], "parents": [None], "feet": ["a"], "height": 1.75}
+        data = {"pos0": np.c_[np.arange(n) * 0.1, np.zeros(n), np.zeros(n)][:, None], "sole0_0": np.c_[x, np.zeros(n), height][:, None],
+                "clear0_0": np.asarray(height, float)[:, None], "deep0_0": np.zeros((n, 1)), "solid0_0": np.full((n, 1), -1)}
+        return [h for h in find_feet(rig, 0, data, {"first": 1, "unit": 1.0, "solids": []}) if h["kind"] == "slide"]
+
+    def test_the_end_of_the_landing_is_not_a_slide(self):
+        self.assertEqual(self.slides([-0.14, -0.07] + [0] * 10 + [0.07, 0.14], [0.028, 0.02] + [0] * 10 + [0.02, 0.028]), [])
+
+    def test_a_planted_foot_that_moves_is(self):
+        hit, = self.slides(np.linspace(0, 0.09, 12), [0.0] * 12)
+        self.assertEqual(hit["value"], 9.0)
+
+
 class Compare(unittest.TestCase):
-    def item(self, start, bone="a", kind="pop"):
-        return {"kind": kind, "rig": "r", "bones": [bone], "start": start, "end": start}
+    def item(self, start, bone="a", kind="pop", score=1.0):
+        return {"kind": kind, "rig": "r", "bones": [bone], "start": start, "end": start, "score": score, "value": 10 * score}
 
     def test_new_same_and_gone(self):
         new, old = [self.item(10), self.item(50)], [self.item(12), self.item(90)]
         gone = compare(new, old)
         self.assertEqual([x["status"] for x in new], ["same", "new"])
         self.assertEqual(gone, [old[1]])
+
+    def test_a_known_problem_that_grew_is_told(self):
+        for score, status in ((1.1, "same"), (2.0, "worse")):
+            new = [self.item(10, score=score)]
+            compare(new, [self.item(12)])
+            self.assertEqual(new[0]["status"], status)
+        self.assertEqual(new[0]["before"], 10)
+
+    def test_crossings_match_only_with_the_same_pair(self):
+        new, old = self.item(10, kind="cross"), self.item(10, kind="cross")
+        new["bones"], old["bones"] = ["hand", "head"], ["hand", "thigh"]
+        compare([new], [old])
+        self.assertEqual(new["status"], "new")
 
 
 if __name__ == "__main__":

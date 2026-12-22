@@ -69,6 +69,18 @@ class Walk(unittest.TestCase):
         x = self.only("clip")
         self.assertEqual((x["bone"], x["solid"]), ("Foot_R", "Crate"))
 
+    def test_arm_through_arm(self):
+        x = self.only("cross")
+        self.assertEqual({x["bone"], x["other"]}, {"Arm_L", "Arm_R"})
+        self.assertTrue(50 < x["start"] <= x["frame"] <= x["end"] < 80)
+        self.assertAlmostEqual(x["value"], 8, delta=1)              # the arms are 8 cm thick
+
+    def test_wrung_arm(self):
+        x = self.only("wring")
+        self.assertEqual(x["bone"], "Arm_L")
+        self.assertAlmostEqual(x["value"], 100, delta=12)
+        self.assertTrue(5 < x["start"] and x["end"] < 30)
+
     def test_twist_is_low_confidence(self):
         self.assertEqual(self.only("twist")["frame"], 85)
         self.assertEqual(self.broken[-1]["kind"], "twist")

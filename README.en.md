@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-Checks character animation in Blender for joint pops, sliding feet and feet inside objects. Flagged frames are shown as picture strips in one HTML report, with the same frames of your reference footage above them when you provide it.
+Checks character animation in Blender for joint pops, sliding feet, feet inside objects, body parts that pass through each other and wrung limbs. Flagged frames are shown as picture strips in one HTML report, with the same frames of your reference footage above them when you provide it.
 
 ![The test figure's arm jumps out at frame 40 and back at frame 41](docs/pop.jpg)
 
@@ -15,19 +15,22 @@ Checks character animation in Blender for joint pops, sliding feet and feet insi
 | Joint pop | A bone turns sharply in one frame while the frames around it do not |
 | Foot slide | A foot is on the ground but moves sideways |
 | Foot inside an object | The sole sinks into the ground, a crate, a parked car or another static object |
+| Body parts pass through each other | A forearm goes through the torso, or one leg through the other, by more than about 5 cm |
+| Limb wrung | The two ends of an upper arm, shin and so on are turned against each other, so the middle narrows like a wrung towel |
 | Twist along the bone, foot skims the ground | Low confidence, collapsed by default |
 
 Problems that stay hidden from the camera are collapsed as well.
 
 - Reads the `.blend` directly and measures the deformed mesh. Your file is never modified.
 - Contact is tested against the real floors, steps and benches in the scene, not an assumed flat floor.
-- Can compare with an earlier version: new findings are marked, resolved ones are listed.
+- Can compare with an earlier version: new and worsened findings are marked, resolved ones are listed.
 
 ## What it does not find
 
 - **Whether a pose matches the reference.** It shows the same frames together; you judge.
 - A foot that should be planted but hovers, an elbow in the wrong place, a silhouette that is too wide.
 - Body parts other than feet inside objects.
+- Body parts are compared as simple shapes around the mesh: depth is overestimated on rounded bodies, and long skirts or capes will be off. Parts that hang together (upper arm and forearm), small parts such as fingers, and parts that already overlap in the bind pose are skipped. An overlap held for the whole range, such as folded arms, is collapsed.
 - Characters need a standing bind pose, or the sole may be guessed wrong. Characters placed through a collection instance are not found.
 - Contact with anything that moves, such as lifts, skateboards and driving cars.
 - Python scripts and add-ons in the file are disabled while it is read. Rigs that depend on them may behave differently than in your Blender.
@@ -83,7 +86,9 @@ Mark each finding "Real, fix it", "Real, leave it" or "False alarm", then copy y
 
 Version 0.1.0 was tried on one 30-second, 900-frame parkour animation. It found a known shin pop and ranked it first among the pops. The main list had 11 findings and the maker reviewed each one. In the latest round, 8 needed fixing, 1 was real but not worth fixing and 2 were false alarms. Over several rounds the same person changed their mind on 5 of the 11, so treat these numbers as a rough guide. The 16 in the collapsed section were not all reviewed again and may include real problems.
 
-The rules were tuned with that animation in view, and it is the only real sample, so expect different accuracy elsewhere. Reports of false alarms and misses are welcome.
+The checks added in 0.3.0 were compared on two versions of the same animation: the main list had 72 crossings and 32 wrung limbs before the fixes, and none of either after them. That does not mean none are left: a finer frame-by-frame check still found 55 frames with overlaps of 2 to 4 cm, below the 5 cm threshold. Two other character animations gave 3 crossings; checked against the real mesh, all 3 were real, but one depth was reported as 18 cm instead of 9 cm.
+
+The rules were tuned with that animation in view, and it is the only real sample reviewed item by item, so expect different accuracy elsewhere. Reports of false alarms and misses are welcome.
 
 ## Similar tools
 

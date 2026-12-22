@@ -60,6 +60,7 @@ for n, (head, tail, _) in bones.items():
     b.head, b.tail = head, tail
 for n in ("Arm_L", "Arm_R"):
     arm.edit_bones[n].parent = arm.edit_bones["Body"]
+arm.edit_bones["Arm_L"].bbone_segments = 8     # a bendy bone can be wrung
 bpy.ops.object.mode_set(mode="OBJECT")
 skin, groups = add_mesh("Walker mesh", [b[2] for b in bones.values()])
 for n, ids in groups.items():
@@ -105,11 +106,19 @@ for f in range(1, FRAMES + 1):
             swing += 35                                                     # a single bad key
         if broken and n == "Arm_L" and f >= 85:
             twist = 45                                                      # rolls about its own axis, barely visible
+        across = math.sin(math.pi * (f - 50) / 30) ** 2 if broken and 50 <= f <= 80 else 0
+        swing *= 1 - across                                                 # both arms hang still while the right one reaches over
         axis = 2 if abs(arm.bones[n].matrix_local.col[2].y) > 0.5 else 0    # the bone axis that swings the arm forward
         e = [0, math.radians(twist), 0]
         e[axis] = math.radians(swing)
+        if n == "Arm_R":
+            out_of_plane = arm.bones[n].matrix_local.to_3x3() @ Vector([float(k == 2 - axis) for k in range(3)])
+            e[2 - axis] = math.radians(60 * across) * (1 if out_of_plane.x > 0 else -1)     # through the left arm
         pb.rotation_euler = e
         pb.keyframe_insert("rotation_euler", frame=f)
+        if n == "Arm_L":
+            pb.bbone_rollout = math.radians(100) * math.sin(math.pi * (f - 5) / 25) ** 2 if broken and 5 <= f <= 30 else 0
+            pb.keyframe_insert("bbone_rollout", frame=f)
 
 for n, colour in (("Floor", (0.55, 0.6, 0.62, 1)), ("Platform", (0.72, 0.7, 0.62, 1)), ("Crate", (0.85, 0.6, 0.25, 1)), ("Walker mesh", (0.25, 0.5, 0.8, 1))):
     if n in bpy.data.objects:
