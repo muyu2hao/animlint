@@ -243,6 +243,7 @@ def main():
         meta["rigs"].append({"name": rig.name, "bones": names, "parents": parents, "feet": feet, "height": height})
         data[f"rot{r}"] = np.zeros((count, len(names), 4))
         data[f"pos{r}"] = np.zeros((count, len(names), 3))
+        data[f"ends{r}"] = np.zeros((count, len(names), 2, 3), np.float32)      # head and tail of every bone
         data[f"seen{r}"] = np.ones((count, len(names)), bool)
         data[f"on{r}"] = np.ones((count, len(names)), bool)
         for i, b in enumerate(feet):
@@ -304,6 +305,8 @@ def main():
                 data[f"wring{r}"][i, j] = wring(*now, *(rest for _, rest in ends))
             for j, b in enumerate(names):
                 data[f"rot{r}"][i, j] = (rig.matrix_world @ rig.pose.bones[b].matrix).to_quaternion()
+                bone = rig.pose.bones[b]
+                data[f"ends{r}"][i, j] = rig.matrix_world @ bone.head, rig.matrix_world @ bone.tail
                 data[f"on{r}"][i, j] = any(not o.hide_render for o in groups[b])
                 c = np.concatenate([world[o][v] for o, v in groups[b].items()]).mean(0)
                 data[f"pos{r}"][i, j] = c

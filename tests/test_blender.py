@@ -120,6 +120,18 @@ class Walk(unittest.TestCase):
     def test_unknown_foot_bone_is_an_error(self):
         self.assertEqual(main([str(self.dir / "clean.blend"), "--feet", "foot_ik.L", "--out", str(self.dir / "f")]), 1)
 
+    def test_bones_are_sampled_at_both_ends(self):
+        with np.load(self.dir / "c" / "samples.npz") as z:
+            bones, ends = json.loads(str(z["meta"]))["rigs"][0]["bones"], z["ends0"]
+        length = np.linalg.norm(ends[:, bones.index("Body"), 1] - ends[:, bones.index("Body"), 0], axis=1)
+        np.testing.assert_allclose(length, 0.85, atol=1e-4)
+
+    def test_pose_needs_elbows_or_knees(self):
+        """The walker has one bone per limb, so there is nothing to compare; that must be said, not passed over."""
+        pose = self.dir / "pose.npz"
+        np.savez(pose, xy=np.zeros((9, 17, 2)), sure=np.ones((9, 17)), source="{}")
+        self.assertEqual(main([str(self.dir / "clean.blend"), "--ref", str(self.dir / "ref.mp4"), "--pose", str(pose), "--out", str(self.dir / "p")]), 1)
+
     def test_blend_is_untouched(self):
         self.assertEqual(hashlib.sha256((self.dir / "broken.blend").read_bytes()).hexdigest(), self.before)
 

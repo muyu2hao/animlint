@@ -9,7 +9,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import __version__, media, report
+from . import __version__, media, pose, report
 from .detect import compare, detect, load
 
 HERE = Path(__file__).parent
@@ -54,11 +54,36 @@ def check_video(path, label, meta, offset=0):
         print(f"warning: {label} has {info['frames']} frames, the checked range needs {want + offset}")
 
 
+def reference_pose(a, meta, data):
+    """Joints of the person in the reference video: from the given file, the last report, or freshly read."""
+    if not (a.pose or a.pose_model):
+        return None
+    lead = pose.leading_rig(meta, data, a.pose_rig)
+    if lead is None:
+        raise RuntimeError("no character with recognisable elbows or knees is in the picture, so the pose cannot be compared")
+    wanted, kept = pose.key_of(a.ref, meta, a.ref_offset), a.out / "pose.npz"
+    if a.pose or kept.is_file():
+        old = pose.load_pose(a.pose or kept)
+        if old["source"] == wanted:
+            if a.pose and a.pose.resolve() != kept.resolve():
+                shutil.copyfile(a.pose, kept)
+            return old
+        if a.pose:
+            raise RuntimeError(f"{a.pose} was made for another video or frame range: {old['source']}")
+    print(f"reading the person in {a.ref.name}; this takes a few minutes, once per video", flush=True)
+    got = pose.read_video(a.pose_model, a.ref, meta, data, lead, a.ref_offset, lambda i, n: i % 100 or print(f"  {i}/{n}", flush=True))
+    pose.save_pose(kept, got, wanted)
+    return pose.load_pose(kept)
+
+
 def parse(argv):
     p = argparse.ArgumentParser(prog="animlint", description="Find joint pops, sliding feet, clipping and wrung limbs in a Blender character animation.")
     p.add_argument("blend", type=Path, help=".blend file (never modified)")
     p.add_argument("--ref", type=Path, help="reference video; its first frame matches the start frame of the scene")
     p.add_argument("--ref-offset", type=int, default=0, help="reference frames to skip before the scene start")
+    p.add_argument("--pose-model", type=Path, help="RTMPose model (.onnx): also compare the joints with the person in --ref; the result is kept in the report folder and reused")
+    p.add_argument("--pose", type=Path, help="pose.npz of an earlier report on the same reference, instead of --pose-model")
+    p.add_argument("--pose-rig", help="character to compare with the reference; default is the largest one in the picture")
     p.add_argument("--render", type=Path, help="rendered video of the scene; without it flagged frames are drawn with Workbench")
     p.add_argument("--baseline", type=Path, help="earlier .blend (or samples.npz) to compare with")
     p.add_argument("--out", type=Path, default=Path("animlint-report"))
@@ -71,7 +96,7 @@ def parse(argv):
     p.add_argument("--strict", action="store_true", help="exit with 2 when anything beyond low confidence is found")
     p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args(argv)
-    for f in (a.blend, a.ref, a.render, a.baseline):
+    for f in (a.blend, a.ref, a.render, a.baseline, a.pose_model, a.pose):
         if f and not f.is_file():
             p.error(f"file not found: {f}")
     try:
@@ -80,6 +105,8 @@ def parse(argv):
             raise ValueError
     except ValueError:
         p.error("--frames must look like 1-250")
+    if (a.pose_model or a.pose) and not a.ref:
+        p.error("--pose-model and --pose need --ref")
     if a.blend.suffix.lower() != ".blend":
         p.error("the first argument must be a .blend file")
     return a
@@ -97,9 +124,11 @@ def run(a):
         if a.baseline:
             jobs.append(pool.submit(sample, exe, a.baseline, tmp / "baseline.npz", options))
         meta, data = jobs[0].result()
-        items, gone = detect(meta, data), []
+        body = reference_pose(a, meta, data)
+        items, gone = detect(meta, data, body, a.pose_rig), []
         if a.baseline:
-            gone = compare(items, detect(*jobs[1].result()))
+            older = jobs[1].result()
+            gone = compare(items, detect(*older, body if older[0]["first"] == meta["first"] else None, a.pose_rig))
         shutil.copyfile(tmp / "samples.npz", a.out / "samples.npz")     # only now: it may be the baseline we just read
 
         shown = items[:a.max_items]
@@ -125,8 +154,10 @@ def run(a):
                     print(f"warning: no pictures of the animation. {e}")
                     rows.append({})
             media.make_strips(shown, meta, data, rows, a.out / "images")
+    for x in items + gone:
+        x.pop("spot", None)
     page = a.out / "report.html"
-    report.write(page, a.blend.name, items, gone, meta, a.lang, bool(a.ref), bool(a.ref or a.render))
+    report.write(page, a.blend.name, items, gone, meta, a.lang, bool(a.ref), bool(a.ref or a.render), bool(body))
     (a.out / "findings.json").write_text(json.dumps({"version": __version__, "file": a.blend.name, "findings": items, "gone": gone},
                                                     ensure_ascii=False, indent=1), encoding="utf-8")
     sure = [x for x in items if not x["low"]]

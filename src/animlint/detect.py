@@ -3,6 +3,8 @@ import json
 
 import numpy as np
 
+from .pose import find_pose, leading_rig
+
 POP_DEG = 15.0     # one-frame rotation that departs this much from its neighbours
 CONTACT = 0.03     # metres above the surface that still count as touching, for a 1.75 m person
 SLIDE = 0.05       # metres a planted foot may drift
@@ -13,6 +15,9 @@ CROSS = 0.05       # metres two body parts may sink into each other
 WRING = 70.0       # degrees between the two ends of one limb; the middle is then down to 82 % of its width
 WORSE = 1.25       # growth of a known problem that is worth telling
 LOW_CONFIDENCE = ("twist", "drag")
+# Directions tried on top of the box axes: boxes alone overrate how deep round parts sink into each other
+_k = np.arange(60) + 0.5
+AROUND = np.c_[np.sqrt(1 - (1 - _k / 60) ** 2) * np.cos(_k * 2.399963), np.sqrt(1 - (1 - _k / 60) ** 2) * np.sin(_k * 2.399963), 1 - _k / 60]
 
 
 def _mul(a, b):
@@ -152,10 +157,10 @@ def _depth(a, b, axes_a, axes_b):
     """How far two convex parts sink into each other on each frame (separating axes). Negative when apart."""
     edges = np.cross(axes_a[:, :, None], axes_b[:, None]).reshape(len(a), 9, 3)
     size = np.linalg.norm(edges, axis=2, keepdims=True)
-    axes = np.concatenate([axes_a, axes_b, edges / np.maximum(size, 1e-9)], 1)
+    axes = np.concatenate([axes_a, axes_b, edges / np.maximum(size, 1e-9), np.broadcast_to(AROUND, (len(a), *AROUND.shape))], 1)
     pa, pb = np.einsum("fki,fni->fnk", a, axes), np.einsum("fki,fni->fnk", b, axes)
     both = np.minimum(pa.max(2) - pb.min(2), pb.max(2) - pa.min(2))
-    both[:, 6:][size[..., 0] < 0.05] = np.inf         # parallel edges give no axis
+    both[:, 6:15][size[..., 0] < 0.05] = np.inf         # parallel edges give no axis
     return both.min(1)
 
 
@@ -216,11 +221,13 @@ def find_wrung(rig, r, data, meta):
     return found
 
 
-def detect(meta, data):
-    found = []
+def detect(meta, data, pose=None, pose_rig=None):
+    found, lead = [], leading_rig(meta, data, pose_rig) if pose else None
     for r, rig in enumerate(meta["rigs"]):
         on = data[f"on{r}"]
         items = find_pops(rig, data[f"rot{r}"], meta["first"]) + find_feet(rig, r, data, meta) + find_crossings(rig, r, data, meta) + find_wrung(rig, r, data, meta)
+        if pose and r == lead:
+            items += find_pose(meta, data, r, pose)
         shown = []
         for x in items:
             j = rig["bones"].index(x["bone"])
@@ -234,7 +241,7 @@ def detect(meta, data):
         found += shown
     for x in found:
         x["low"] = x["kind"] in LOW_CONFIDENCE or x["hidden"] or x.get("always", False)
-    found.sort(key=lambda x: (x["low"], -x["score"]))
+    found.sort(key=lambda x: (x["low"], x["kind"] != "swap", -x["score"]))      # exchanged limbs are wrong all the way, however few centimetres it makes
     for n, x in enumerate(found, 1):
         x["id"] = n
     return [{k: (v.item() if isinstance(v, np.generic) else v) for k, v in x.items()} for x in found]

@@ -108,8 +108,8 @@ def cut(path, crop, size):
         return tile
 
 
-def strip(rows, frames, crops, marks, focus):
-    """rows: [{frame: path}], top to bottom. The last row carries the marker."""
+def strip(rows, frames, crops, marks, focus, wants=None):
+    """rows: [{frame: path}], top to bottom. The last row carries the marker; `wants` marks where the reference has the joint, on every row."""
     sheet = Image.new("RGB", (len(frames) * (TILE + 4) - 4, HEAD + len(rows) * (TILE + 4) - 4), "white")
     draw = ImageDraw.Draw(sheet)
     for c, f in enumerate(frames):
@@ -127,6 +127,10 @@ def strip(rows, frames, crops, marks, focus):
                 x, y, s = crops[f]
                 u, v = (marks[f] - [x, y]) * TILE / s
                 ImageDraw.Draw(tile).ellipse((u - 22, v - 22, u + 22, v + 22), outline="#00e5ff", width=3)
+            if crops[f] and wants and wants.get(f) is not None:
+                x, y, s = crops[f]
+                u, v = (wants[f] - [x, y]) * TILE / s
+                ImageDraw.Draw(tile).ellipse((u - 13, v - 13, u + 13, v + 13), outline="#ff8a00", width=3)
             sheet.paste(tile, at)
     return sheet
 
@@ -177,13 +181,16 @@ def make_strips(items, meta, data, rows, folder):
         return uv, meta["rigs"][r]["bones"].index(item["bone"])
 
     def make(item):
-        crops, marks = {}, {}
+        crops, marks, wants, spot = {}, {}, {}, item.get("spot")
         for f in item["frames"]:
             uv, j = place(item, f)
             crops[f] = window(uv, aspect)
             marks[f] = uv[j] * [aspect, 1] if uv is not None else None
+            if spot is not None:        # a joint: mark it where it is, and where the reference has it
+                here = spot.get(str(f))
+                marks[f], wants[f] = (np.multiply(p, [aspect, 1]) for p in here) if here else (None, None)
         item["image"] = f"{folder.name}/{item['id']:03d}.jpg"
-        strip(rows, item["frames"], crops, marks, item["frame"]).save(folder / f"{item['id']:03d}.jpg", quality=85)
+        strip(rows, item["frames"], crops, marks, item["frame"], wants).save(folder / f"{item['id']:03d}.jpg", quality=85)
         if item.get("clip"):            # one fixed crop, so that only the character and the camera move
             boxes = [uv for uv, _ in (place(item, f) for f in item["clip"]) if uv is not None]
             crop = None
